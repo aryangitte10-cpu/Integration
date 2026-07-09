@@ -1,0 +1,48 @@
+Resources:
+  # Bastion Host Security Group
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Bastion Host
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0  # Consider restricting to your IP
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+
+  # Bastion Host EC2 Instance
+  BastionHost:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: t4g.nano
+      ImageId: ami-09683b7fec4b9eb07  # Amazon Linux 2023 AMI (eu-central-1)
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroupIds: 
+        - !Ref BastionSecurityGroup
+      KeyName: bastion-key  # You'll need to create this key pair in AWS
+      Tags:
+        - Key: Name
+          Value: ${self:service}-${self:provider.stage}-bastion
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          yum update -y
+          yum install -y postgresql15
+
+  # Bastion Host Elastic IP
+  BastionEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref BastionHost
+
+Outputs:
+  BastionPublicIP:
+    Description: Public IP of Bastion Host
+    Value: !Ref BastionEIP 

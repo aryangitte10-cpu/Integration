@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Testing
+coverage/
+
+# Production
+.build/
+dist/
+build/
+
+# Prisma
+.env
+*.db
+migrations/
+
+# TypeScript
+*.tsbuildinfo
+
+# Serverless
+.serverless/
+.esbuild/
+
+# Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db 
+
+# SSH Keys
+*.pem 
+
+commands.md

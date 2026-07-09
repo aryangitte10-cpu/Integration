@@ -1,0 +1,172 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-1.0.x"]
+}
+
+// Enum Definitions
+enum EventType {
+  WORKSHOP
+  TRAINING
+  SEMINAR
+  CONFERENCE
+  NETWORKING
+  TEAM_BUILDING
+}
+
+enum RecurrenceFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+// Lifecycle status of an EventRegistration (WO-02).
+// Registrations are NEVER hard-deleted; state transitions are recorded here.
+enum RegistrationStatus {
+  CONFIRMED
+  CANCELLED
+  ATTENDED
+  NO_SHOW
+}
+
+// Coach application lifecycle (WO-03).
+// Users cannot self-elevate to coach; an admin approves/rejects/suspends.
+enum CoachApplicationStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+// Event moderation visibility (WO-03).
+// Events are never permanently deleted; admins toggle visibility instead.
+enum EventVisibility {
+  VISIBLE
+  HIDDEN
+  ARCHIVED
+}
+
+// User Model
+model User {
+  id                String                 @id @default(cuid())
+  name              String
+  email             String                 @unique
+  firstName         String
+  lastName          String
+  profileImage      String?
+  phoneNumber       String?
+  lastActivityAt    DateTime?
+  isCoach           Boolean                @default(false)
+  isAdmin           Boolean                @default(false)
+  coachStatus       CoachApplicationStatus @default(NONE)
+  coachProfile      CoachProfile?          // Optional relation to coach profile
+  registrations     EventRegistration[]
+  coachedEvents     Event[]                // Events coached by this user
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  @@index([email])
+  @@index([name])
+  @@index([isCoach])
+  @@index([isAdmin])
+  @@index([coachStatus])
+  @@index([lastActivityAt])
+}
+
+
+// CoachProfile Model - Extended information for users who are coaches
+model CoachProfile {
+  id                String    @id @default(cuid())
+  user              User      @relation(fields: [userId], references: [id])
+  userId            String    @unique
+  tagline           String
+  taglineDe         String?              // WO-04: German translation (optional).
+  areasOfExpertise  String[]
+  certifications    String[]
+  description       String    @db.Text
+  descriptionDe     String?   @db.Text   // WO-04: German translation (optional).
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  profileCompletePercent Int
+  @@index([userId])
+}
+
+// Event Model
+model Event {
+  id            String          @id @default(cuid())
+  title         String
+  titleDe       String?         // WO-04: German translation (optional).
+  description   String
+  descriptionDe String?         // WO-04: German translation (optional).
+  location      String         @default("")
+  eventTypes    EventType[]
+  pricePerSeat  Float          @default(0)
+  status        String         @default("draft")  // draft, published, cancelled
+  visibility    EventVisibility @default(VISIBLE) // WO-03 moderation
+  coverImage    String?
+  galleryImages String[]
+  
+  // Relationships
+  timeSlots     TimeSlot[]
+  coach         User           @relation(fields: [coachId], references: [id])
+  coachId       String
+
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([createdAt(sort: Desc)])
+  @@index(eventTypes)
+  @@index([coachId])
+  @@index([visibility])
+  @@index([status, visibility])
+}
+
+// Time Slot Model
+model TimeSlot {
+  id            String           @id @default(cuid())
+  event         Event            @relation(fields: [eventId], references: [id])
+  eventId       String
+  
+  startTime     DateTime
+  endTime       DateTime
+  totalSeats    Int
+  availableSeats Int
+  isAvailable   Boolean          @default(true)
+  
+  // Registrations for this time slot
+  registrations EventRegistration[]
+  
+  @@index([eventId])
+  @@index([startTime, endTime])
+  @@index([availableSeats])
+  @@index([isAvailable])
+  @@index([startTime, endTime, availableSeats, isAvailable])
+}
+
+// Event Registration Model
+model EventRegistration {
+  id                String             @id @default(cuid())
+  user              User               @relation(fields: [userId], references: [id])
+  userId            String
+  timeSlot          TimeSlot           @relation(fields: [timeSlotId], references: [id])
+  timeSlotId        String
+  inviteeEmails     String[]
+  registrationCount Int
+  registeredAt      DateTime           @default(now())
+  status            RegistrationStatus @default(CONFIRMED)
+  cancelledAt       DateTime?
+  attendedAt        DateTime?
+
+  @@index([userId])
+  @@index([timeSlotId])
+  @@index([registeredAt(sort: Desc)])
+  @@index([status])
+  @@index([userId, status])
+}
+

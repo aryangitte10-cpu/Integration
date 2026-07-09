@@ -1,0 +1,1559 @@
+service: impactboard-serverless-v2
+
+frameworkVersion: '4.4.14'
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  stage: ${opt:stage, 'dev'}
+  region: ${opt:region, 'eu-central-1'}
+  environment:
+    STAGE: ${self:provider.stage}
+    ALGOLIA_APP_ID: ${env:ALGOLIA_APP_ID}
+    ALGOLIA_ADMIN_API_KEY: ${env:ALGOLIA_ADMIN_API_KEY}
+    SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+    SES_REGION: ${self:provider.region}
+    CONTACT_EMAIL: ${env:CONTACT_EMAIL, 'hello@givetastic.org'}
+    VERIFICATION_BASE_URL: ${env:VERIFICATION_BASE_URL, 'https://impactboard.app'}
+
+  # environment:
+  #   # Use the new PgBouncerProxyEndpoint's Endpoint
+  #   DATABASE_URL: postgresql://${self:custom.database.username}:${self:custom.database.password}@${!GetAtt PgBouncerProxyEndpoint.Endpoint}:5432/${self:custom.database.name}
+
+  vpc:
+    securityGroupIds:
+      - !Ref DatabaseSecurityGroup
+    subnetIds:
+      - !Ref PrivateSubnet1AZ1
+      - !Ref PrivateSubnet1AZ2
+
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - rds-db:connect
+          Resource: !Sub "arn:aws:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser/${PostgresInstance.DbiResourceId}/${self:custom.database.username}"
+        # Add S3 permissions for event images
+        - Effect: Allow
+          Action:
+            - s3:PutObject
+            - s3:DeleteObject
+            - s3:GetObject
+          Resource: 
+            - arn:aws:s3:::impactboard-event-image/*
+        - Effect: Allow
+          Action:
+            - s3:GetBucketLocation
+            - s3:ListBucket
+          Resource: arn:aws:s3:::impactboard-event-image
+        # Add SES permissions for sending emails
+        - Effect: Allow
+          Action:
+            - ses:SendEmail
+            - ses:SendRawEmail
+          Resource: "*"
+
+  apiGateway:
+    apiKeys: true
+    usagePlan:
+      quota:
+        limit: 5000
+        period: MONTH
+      throttle:
+        burstLimit: 200
+        rateLimit: 100
+    resourcePolicy:
+      - Effect: Allow
+        Principal:
+          AWS: "*"
+        Action: execute-api:Invoke
+        Resource: execute-api:/*
+      - Effect: Allow
+        Principal:
+          AWS: "*"
+        Action: execute-api:Invoke
+        Resource: execute-api:/*
+        Condition:
+          IpAddress:
+            aws:SourceIp:
+              - "0.0.0.0/0"
+
+plugins:
+  - serverless-offline
+
+package:
+  patterns:
+    - '!node_modules/.prisma/client/libquery_engine-*'
+    - 'node_modules/.prisma/client/libquery_engine-rhel-*'
+    - '!node_modules/prisma/libquery_engine-*'
+    - '!node_modules/@prisma/engines/**'
+
+custom:
+  webpack:
+    packagerOptions:
+      scripts:
+        - prisma generate
+  esbuild:
+    bundle: true
+    minify: true
+    sourcemap: true
+    target: 'node18'
+    platform: 'node'
+    concurrency: 10
+
+  database:
+    name: ${env:DB_NAME, 'impactboard'}
+    username: ${env:DB_USERNAME, 'admin'}
+    password: ${env:DB_PASSWORD, ''}
+
+  # (If you want to reference it directly, leaving this here for reference)
+  # databaseUrl: postgresql://${self:custom.database.username}:${self:custom.database.password}@${!GetAtt PgBouncerProxyEndpoint.Endpoint}:5432/${self:custom.database.name}
+
+functions:
+  # Admin Functions
+
+  # Coach Endpoints
+  getCoaches:
+    handler: src/functions/coach/getCoaches.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coaches
+          method: get
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          private: false
+
+  # Event Endpoints
+  createEvent:
+    handler: src/functions/events/createEvent.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  getEvents:
+    handler: src/functions/events/getEvents.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events
+          method: get
+          cors: true
+          private: false
+
+  getEventById:
+    handler: src/functions/events/getEventById.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events/{eventId}
+          method: get
+          cors: true
+          private: false
+
+  registerForEvent:
+    handler: src/functions/events/registerForEvent.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+      SES_REGION: ${self:provider.region}
+    events:
+      - http:
+          path: /api/events/{eventId}/register
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  updateEvent:
+    handler: src/functions/events/updateEvent.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events/{eventId}
+          method: put
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  unregisterFromEvent:
+    handler: src/functions/events/unregisterFromEvent.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events/{eventId}/unregister
+          method: post
+          cors: true
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  # Search Endpoint
+  searchEvents:
+    handler: src/functions/search/searchEvents.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      ALGOLIA_APP_ID: ${env:ALGOLIA_APP_ID}
+      ALGOLIA_ADMIN_API_KEY: ${env:ALGOLIA_ADMIN_API_KEY}
+    events:
+      - http:
+          path: /search/events
+          method: get
+          cors: true
+          private: false
+
+  # Confirmation Endpoint
+  getConfirmation:
+    handler: src/functions/events/getConfirmation.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/events/confirmation/{id}
+          method: get
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  # User Endpoints
+  getUserEvents:
+    handler: src/functions/user/getUserEvents.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/user/events
+          method: get
+          cors: true
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  getUserProfile:
+    handler: src/functions/user/getUserProfile.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/user/profile
+          method: get
+          cors: true
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  getCoachProfile:
+    handler: src/functions/coach/getCoachProfile.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coach/profile
+          method: get
+          cors: true
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  updateCoachProfile:
+    handler: src/functions/coach/updateCoachProfile.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coach/profile
+          method: put
+          cors: true
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  getCoachProfileById:
+    handler: src/functions/coach/getCoachProfileById.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coaches/{id}
+          method: get
+          cors: true
+          private: false
+
+  # Upload endpoints
+  getEventImageUploadUrl:
+    handler: src/functions/upload/getEventImageUploadUrl.getUploadUrl
+    environment:
+      S3_BUCKET: !Ref EventImagesBucket
+      CLOUDFRONT_DOMAIN: !GetAtt EventImagesCloudFrontDistribution.DomainName
+    events:
+      - http:
+          path: /api/upload/event-image
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  deleteEventImage:
+    handler: src/functions/upload/getEventImageUploadUrl.deleteEventImage
+    environment:
+      S3_BUCKET: !Ref EventImagesBucket
+      CLOUDFRONT_DOMAIN: !GetAtt EventImagesCloudFrontDistribution.DomainName
+    events:
+      - http:
+          path: /api/upload/event-image
+          method: delete
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  # Profile Image Upload Endpoints
+  getProfileImageUploadUrl:
+    handler: src/functions/upload/getProfileImageUploadUrl.getUploadUrl
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      S3_BUCKET: !Ref EventImagesBucket
+      CLOUDFRONT_DOMAIN: !GetAtt EventImagesCloudFrontDistribution.DomainName
+    events:
+      - http:
+          path: /api/upload/profile-image
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  deleteProfileImage:
+    handler: src/functions/upload/getProfileImageUploadUrl.deleteProfileImage
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      S3_BUCKET: !Ref EventImagesBucket
+      CLOUDFRONT_DOMAIN: !GetAtt EventImagesCloudFrontDistribution.DomainName
+    events:
+      - http:
+          path: /api/upload/profile-image
+          method: delete
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  # Auth Functions
+  postConfirmation:
+    handler: src/functions/auth/postConfirmation.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+
+  customMessage:
+    handler: src/functions/auth/customMessage.handler
+    environment:
+      VERIFICATION_BASE_URL: ${self:provider.environment.VERIFICATION_BASE_URL}
+
+  # Utility Lambda: (re)builds the Algolia index from Postgres.
+  # Invoke-only — no HTTP event. Run via `serverless invoke -f initAlgolia`.
+  initAlgolia:
+    handler: src/functions/search/initAlgolia.handler
+    timeout: 300
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+
+  # ============================================================
+  # WO-05: Static Pages & Contact Form — public contact endpoint
+  # ============================================================
+  submitContact:
+    handler: src/functions/contact/submitContact.handler
+    environment:
+      SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+      SES_REGION: ${self:provider.region}
+      CONTACT_EMAIL: ${env:CONTACT_EMAIL, 'hello@givetastic.org'}
+    events:
+      - http:
+          path: /api/contact
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+
+
+
+
+
+
+
+  getCoachEvents:
+    handler: src/functions/events/getCoachEvents.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coach/events
+          method: get
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  getCoachEventById:
+    handler: src/functions/events/getCoachEventById.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/coach/events/{eventId}
+          method: get
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  markAttendance:
+    handler: src/functions/events/markAttendance.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/registrations/{registrationId}/attendance
+          method: patch
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  addInviteeEmails:
+    handler: src/functions/events/addInviteeEmails.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+      SES_REGION: ${self:provider.region}
+    events:
+      - http:
+          path: /api/registrations/{registrationId}/invitees/add
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  removeInviteeEmail:
+    handler: src/functions/events/removeInviteeEmail.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/registrations/{registrationId}/invitees/remove
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  sendCalendarInvite:
+    handler: src/functions/events/sendCalendarInvite.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+      SES_REGION: ${self:provider.region}
+    events:
+      - http:
+          path: /api/events/{eventId}/send-invite
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  sendInviteeCalendarInvites:
+    handler: src/functions/events/sendInviteeCalendarInvites.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+      SES_FROM_EMAIL: ${env:SES_FROM_EMAIL, 'no-reply@givetastic.org'}
+      SES_REGION: ${self:provider.region}
+    events:
+      - http:
+          path: /api/registrations/{registrationId}/send-invites
+          method: post
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer:
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  # ============================================================
+  # WO-03: Coach application (user-facing) + Admin endpoints
+  # ============================================================
+
+  requestCoach:
+    handler: src/functions/user/requestCoach.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/user/request-coach
+          method: post
+          cors: &wo03Cors
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
+          authorizer: &wo03Auth
+            type: COGNITO_USER_POOLS
+            authorizerId: !Ref ApiGatewayAuthorizer
+
+  adminDashboard:
+    handler: src/functions/admin/dashboard.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/dashboard
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminListUsers:
+    handler: src/functions/admin/listUsers.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/users
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminGetUser:
+    handler: src/functions/admin/getUser.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/users/{userId}
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminListEvents:
+    handler: src/functions/admin/listEvents.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/events
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminGetEvent:
+    handler: src/functions/admin/getEvent.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/events/{eventId}
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminListCoaches:
+    handler: src/functions/admin/listCoaches.handler
+    environment:
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/coaches
+          method: get
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminApproveCoach:
+    handler: src/functions/admin/coachAction.handler
+    environment:
+      COACH_ACTION: approve
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/coaches/{userId}/approve
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminRejectCoach:
+    handler: src/functions/admin/coachAction.handler
+    environment:
+      COACH_ACTION: reject
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/coaches/{userId}/reject
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminSuspendCoach:
+    handler: src/functions/admin/coachAction.handler
+    environment:
+      COACH_ACTION: suspend
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/coaches/{userId}/suspend
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminUnsuspendCoach:
+    handler: src/functions/admin/coachAction.handler
+    environment:
+      COACH_ACTION: unsuspend
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/coaches/{userId}/unsuspend
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminHideEvent:
+    handler: src/functions/admin/eventAction.handler
+    environment:
+      EVENT_ACTION: hide
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/events/{eventId}/hide
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminUnhideEvent:
+    handler: src/functions/admin/eventAction.handler
+    environment:
+      EVENT_ACTION: unhide
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/events/{eventId}/unhide
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+  adminArchiveEvent:
+    handler: src/functions/admin/eventAction.handler
+    environment:
+      EVENT_ACTION: archive
+      DATABASE_URL:
+        Fn::Join:
+          - ''
+          - - "postgresql://${self:custom.database.username}:${self:custom.database.password}@"
+            - Fn::GetAtt:
+                - PgBouncerProxyEndpoint
+                - Endpoint
+            - ":5432/${self:custom.database.name}"
+    events:
+      - http:
+          path: /api/admin/events/{eventId}/archive
+          method: post
+          cors: *wo03Cors
+          authorizer: *wo03Auth
+
+resources:
+
+  - Resources:
+      # ------------------------------
+      # API Gateway CORS for 4XX errors
+      # ------------------------------
+      GatewayResponseDefault4XX:
+        Type: 'AWS::ApiGateway::GatewayResponse'
+        Properties:
+          ResponseParameters:
+            gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+            gatewayresponse.header.Access-Control-Allow-Headers: "'*'"
+          ResponseType: DEFAULT_4XX
+          RestApiId:
+            Ref: 'ApiGatewayRestApi'
+
+      # ------------------------------
+      # VPC
+      # ------------------------------
+      VPC:
+        Type: AWS::EC2::VPC
+        Properties:
+          CidrBlock: 10.0.0.0/16
+          EnableDnsHostnames: true
+          EnableDnsSupport: true
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-vpc
+
+      PrivateSubnet1AZ1:
+        Type: AWS::EC2::Subnet
+        Properties:
+          VpcId: !Ref VPC
+          CidrBlock: 10.0.1.0/24
+          AvailabilityZone: ${self:provider.region}a
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-private1
+
+      PrivateSubnet1AZ2:
+        Type: AWS::EC2::Subnet
+        Properties:
+          VpcId: !Ref VPC
+          CidrBlock: 10.0.2.0/24
+          AvailabilityZone: ${self:provider.region}b
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-private2
+
+      # ------------------------------
+      # Security Groups
+      # ------------------------------
+      DatabaseSecurityGroup:
+        Type: AWS::EC2::SecurityGroup
+        Properties:
+          GroupDescription: Security group for Lambda to access database
+          VpcId: !Ref VPC
+          SecurityGroupIngress:
+            - IpProtocol: tcp
+              FromPort: 5432
+              ToPort: 5432
+              CidrIp: 10.0.0.0/16
+          SecurityGroupEgress:
+            - IpProtocol: -1
+              FromPort: -1
+              ToPort: -1
+              CidrIp: 0.0.0.0/0
+
+      ProxySecurityGroup:
+        Type: AWS::EC2::SecurityGroup
+        Properties:
+          GroupDescription: Security group for RDS Proxy
+          VpcId: !Ref VPC
+          SecurityGroupIngress:
+            - IpProtocol: tcp
+              FromPort: 5432
+              ToPort: 5432
+              CidrIp: 10.0.0.0/16
+
+      # ------------------------------
+      # RDS Instance
+      # ------------------------------
+      PostgresInstance:
+        Type: AWS::RDS::DBInstance
+        DependsOn: 
+          - DBSubnetGroup
+          - DatabaseSecurityGroup
+        Properties:
+          Engine: postgres
+          EngineVersion: "16.7"
+          DBName: ${self:custom.database.name}
+          MasterUsername: ${self:custom.database.username}
+          MasterUserPassword: ${self:custom.database.password}
+          DBInstanceClass: db.t3.micro
+          AllocatedStorage: 5
+          MaxAllocatedStorage: 10
+          PubliclyAccessible: false
+          VPCSecurityGroups:
+            - !Ref DatabaseSecurityGroup
+          DBSubnetGroupName: !Ref DBSubnetGroup
+          BackupRetentionPeriod: 1
+          MultiAZ: false
+          DeletionProtection: false
+          Port: 5432
+
+      # DB Subnet Group for RDS
+      DBSubnetGroup:
+        Type: AWS::RDS::DBSubnetGroup
+        Properties:
+          DBSubnetGroupDescription: Subnet group for RDS database
+          SubnetIds:
+            - !Ref PrivateSubnet1AZ1
+            - !Ref PrivateSubnet1AZ2
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-db-subnet-group
+
+      # ------------------------------
+      # SecretsManager
+      # ------------------------------
+      DatabaseSecret:
+        Type: AWS::SecretsManager::Secret
+        Properties:
+          Name: ${self:service}/${self:provider.stage}/db-credentials
+          SecretString:
+            Fn::Sub: >
+              {"username": "${self:custom.database.username}",
+               "password": "${self:custom.database.password}",
+               "engine": "postgres",
+               "port": 5432,
+               "dbname": "${self:custom.database.name}",
+               "host": "${PostgresInstance.Endpoint.Address}"}
+
+      # Attach the DB secret to the instance
+      DatabaseSecretAttachment:
+        Type: AWS::SecretsManager::SecretTargetAttachment
+        Properties:
+          SecretId: !Ref DatabaseSecret
+          TargetId: !Ref PostgresInstance
+          TargetType: AWS::RDS::DBInstance
+
+      # ------------------------------
+      # RDS Proxy
+      # ------------------------------
+      PgBouncerProxy:
+        Type: AWS::RDS::DBProxy
+        Properties:
+          DBProxyName: ${self:service}-${self:provider.stage}-proxy
+          EngineFamily: POSTGRESQL
+          RoleArn: !GetAtt ProxyRole.Arn
+          Auth:
+            - AuthScheme: SECRETS
+              SecretArn: !Ref DatabaseSecret
+              IAMAuth: DISABLED
+          VpcSubnetIds:
+            - !Ref PrivateSubnet1AZ1
+            - !Ref PrivateSubnet1AZ2
+          VpcSecurityGroupIds:
+            - !Ref ProxySecurityGroup
+          DebugLogging: false
+          RequireTLS: false
+
+      # Associate RDS Instance with the Proxy
+      PgBouncerProxyTargetGroup:
+        Type: AWS::RDS::DBProxyTargetGroup
+        Properties:
+          DBProxyName: !Ref PgBouncerProxy
+          TargetGroupName: default
+          DBInstanceIdentifiers:
+            - !Ref PostgresInstance
+
+      # Create a named endpoint for the proxy
+      PgBouncerProxyEndpoint:
+        Type: AWS::RDS::DBProxyEndpoint
+        Properties:
+          DBProxyEndpointName: ${self:service}-${self:provider.stage}-proxy-endpoint
+          DBProxyName: !Ref PgBouncerProxy
+          VpcSubnetIds:
+            - !Ref PrivateSubnet1AZ1
+            - !Ref PrivateSubnet1AZ2
+          VpcSecurityGroupIds:
+            - !Ref ProxySecurityGroup
+          TargetRole: READ_WRITE
+
+      # ------------------------------
+      # IAM Role for the RDS Proxy
+      # ------------------------------
+      ProxyRole:
+        Type: AWS::IAM::Role
+        Properties:
+          AssumeRolePolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Principal:
+                  Service: rds.amazonaws.com
+                Action: sts:AssumeRole
+          Policies:
+            - PolicyName: RDSProxyPolicy
+              PolicyDocument:
+                Version: '2012-10-17'
+                Statement:
+                  - Effect: Allow
+                    Action:
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:DescribeSecret
+                    Resource: !Ref DatabaseSecret
+                  - Effect: Allow
+                    Action:
+                      - rds:*
+                    Resource: !Sub "arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${PostgresInstance}"
+
+      # Internet Gateway
+      InternetGateway:
+        Type: AWS::EC2::InternetGateway
+        Properties:
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-igw
+
+      AttachGateway:
+        Type: AWS::EC2::VPCGatewayAttachment
+        Properties:
+          VpcId: !Ref VPC
+          InternetGatewayId: !Ref InternetGateway
+
+      # Route Tables
+      PublicRouteTable:
+        Type: AWS::EC2::RouteTable
+        Properties:
+          VpcId: !Ref VPC
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-public-rt
+
+      PublicRoute:
+        Type: AWS::EC2::Route
+        DependsOn: AttachGateway
+        Properties:
+          RouteTableId: !Ref PublicRouteTable
+          DestinationCidrBlock: 0.0.0.0/0
+          GatewayId: !Ref InternetGateway
+
+      # Add at least one public subnet
+      PublicSubnet1:
+        Type: AWS::EC2::Subnet
+        Properties:
+          VpcId: !Ref VPC
+          CidrBlock: 10.0.3.0/24
+          AvailabilityZone: ${self:provider.region}a
+          MapPublicIpOnLaunch: true
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-public1
+
+      PublicSubnet1RouteTableAssociation:
+        Type: AWS::EC2::SubnetRouteTableAssociation
+        Properties:
+          SubnetId: !Ref PublicSubnet1
+          RouteTableId: !Ref PublicRouteTable
+
+      # Add route table associations for private subnets
+      PrivateRouteTable:
+        Type: AWS::EC2::RouteTable
+        Properties:
+          VpcId: !Ref VPC
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-private-rt
+
+      PrivateSubnet1RouteTableAssociation:
+        Type: AWS::EC2::SubnetRouteTableAssociation
+        Properties:
+          SubnetId: !Ref PrivateSubnet1AZ1
+          RouteTableId: !Ref PrivateRouteTable
+
+      PrivateSubnet2RouteTableAssociation:
+        Type: AWS::EC2::SubnetRouteTableAssociation
+        Properties:
+          SubnetId: !Ref PrivateSubnet1AZ2
+          RouteTableId: !Ref PrivateRouteTable
+
+      # Add after InternetGateway section
+      NatGateway1EIP:
+        Type: AWS::EC2::EIP
+        DependsOn: AttachGateway
+        Properties:
+          Domain: vpc
+
+      NatGateway1:
+        Type: AWS::EC2::NatGateway
+        Properties:
+          AllocationId: !GetAtt NatGateway1EIP.AllocationId
+          SubnetId: !Ref PublicSubnet1
+          Tags:
+            - Key: Name
+              Value: ${self:service}-${self:provider.stage}-nat1
+
+      # Modify the PrivateRouteTable section to add route through NAT Gateway
+      PrivateRoute1:
+        Type: AWS::EC2::Route
+        Properties:
+          RouteTableId: !Ref PrivateRouteTable
+          DestinationCidrBlock: 0.0.0.0/0
+          NatGatewayId: !Ref NatGateway1
+
+      CognitoUserPool:
+        Type: AWS::Cognito::UserPool
+        Properties:
+          UserPoolName: ${self:service}-${self:provider.stage}-user-pool
+          UsernameAttributes:
+            - email
+          AutoVerifiedAttributes:
+            - email
+          LambdaConfig:
+            PostConfirmation: !GetAtt PostConfirmationLambdaFunction.Arn
+            CustomMessage: !GetAtt CustomMessageLambdaFunction.Arn
+          Policies:
+            PasswordPolicy:
+              MinimumLength: 8
+              RequireLowercase: true
+              RequireNumbers: true
+              RequireSymbols: true
+              RequireUppercase: true
+          Schema:
+            - Name: custom_role
+              AttributeDataType: String
+              Mutable: true
+              Required: false
+            - Name: email
+              AttributeDataType: String
+              Mutable: false
+              Required: true
+            - Name: name
+              AttributeDataType: String
+              Mutable: true
+              Required: true
+
+      CognitoUserPoolClient:
+        Type: AWS::Cognito::UserPoolClient
+        Properties:
+          ClientName: ${self:service}-${self:provider.stage}-user-pool-client
+          UserPoolId: !Ref CognitoUserPool
+          ExplicitAuthFlows:
+            - ALLOW_USER_SRP_AUTH
+            - ALLOW_REFRESH_TOKEN_AUTH
+          GenerateSecret: false
+          PreventUserExistenceErrors: ENABLED
+          SupportedIdentityProviders:
+            - COGNITO
+
+      ApiGatewayAuthorizer:
+        Type: AWS::ApiGateway::Authorizer
+        Properties:
+          Name: CognitoUserPoolAuthorizer
+          Type: COGNITO_USER_POOLS
+          IdentitySource: method.request.header.Authorization
+          RestApiId: !Ref ApiGatewayRestApi
+          ProviderARNs:
+            - !GetAtt CognitoUserPool.Arn
+
+      # S3 Bucket for Event Images
+      EventImagesBucket:
+        Type: AWS::S3::Bucket
+        Properties:
+          BucketName: impactboard-event-image
+          PublicAccessBlockConfiguration:
+            BlockPublicAcls: true
+            BlockPublicPolicy: true
+            IgnorePublicAcls: true
+            RestrictPublicBuckets: true
+          CorsConfiguration:
+            CorsRules:
+              - AllowedHeaders: ['*']
+                AllowedMethods: [GET, PUT, POST, DELETE, HEAD]
+                AllowedOrigins: ['*']
+                MaxAge: 3000
+
+      # Bucket Policy
+      EventImagesBucketPolicy:
+        Type: AWS::S3::BucketPolicy
+        Properties:
+          Bucket: !Ref EventImagesBucket
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AllowCloudFrontAccess
+                Effect: Allow
+                Principal:
+                  AWS: !Sub "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity ${CloudFrontOriginAccessIdentity}"
+                Action: 
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${EventImagesBucket}/*"
+
+      # CloudFront Origin Access Identity
+      CloudFrontOriginAccessIdentity:
+        Type: AWS::CloudFront::CloudFrontOriginAccessIdentity
+        Properties:
+          CloudFrontOriginAccessIdentityConfig:
+            Comment: Access Identity for Event Images CloudFront Distribution
+
+      # CloudFront Distribution
+      EventImagesCloudFrontDistribution:
+        Type: AWS::CloudFront::Distribution
+        Properties:
+          DistributionConfig:
+            Enabled: true
+            DefaultRootObject: index.html
+            Origins:
+              - DomainName: !GetAtt EventImagesBucket.DomainName
+                Id: S3Origin
+                S3OriginConfig:
+                  OriginAccessIdentity: !Sub "origin-access-identity/cloudfront/${CloudFrontOriginAccessIdentity}"
+            DefaultCacheBehavior:
+              AllowedMethods:
+                - GET
+                - HEAD
+                - OPTIONS
+              CachedMethods:
+                - GET
+                - HEAD
+                - OPTIONS
+              TargetOriginId: S3Origin
+              ForwardedValues:
+                QueryString: true
+                Cookies:
+                  Forward: none
+              ViewerProtocolPolicy: redirect-to-https
+              Compress: true
+              DefaultTTL: 86400
+              MinTTL: 0
+              MaxTTL: 31536000
+            PriceClass: PriceClass_100
+            ViewerCertificate:
+              CloudFrontDefaultCertificate: true
+            HttpVersion: http2
+
+      # Add Lambda permission for Cognito to invoke the post-confirmation function
+      PostConfirmationLambdaPermission:
+        Type: AWS::Lambda::Permission
+        Properties:
+          Action: lambda:InvokeFunction
+          FunctionName: !GetAtt PostConfirmationLambdaFunction.Arn
+          Principal: cognito-idp.amazonaws.com
+          SourceArn: !GetAtt CognitoUserPool.Arn
+
+      # Add Lambda permission for Cognito to invoke the custom message function
+      # (verification / password-reset email templating — WO-01)
+      CustomMessageLambdaPermission:
+        Type: AWS::Lambda::Permission
+        Properties:
+          Action: lambda:InvokeFunction
+          FunctionName: !GetAtt CustomMessageLambdaFunction.Arn
+          Principal: cognito-idp.amazonaws.com
+          SourceArn: !GetAtt CognitoUserPool.Arn
+
+
+    Outputs:
+      CloudFrontDomainName:
+        Description: CloudFront Domain Name
+        Value: !GetAtt EventImagesCloudFrontDistribution.DomainName
+
+  # Include bastion host resources
+  # - ${file(bastion-resources.yml)}

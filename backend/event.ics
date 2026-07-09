@@ -1,0 +1,19 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//ImpactBoard//Event Calendar//EN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:cmfzlijsj0005kv024uxm1cjr@impactboard.com
+DTSTAMP:20251025T065106Z
+DTSTART:20251020T060000Z
+DTEND:20251020T130000Z
+SUMMARY:Raft building with raft ride
+DESCRIPTION:Raft building with raft ride\n\nView event details: https://impactboard.com/events/cmfzlijsj0005kv024uxm1cjr
+LOCATION:Frankfurt
+ORGANIZER;CN=Amar Kar:mailto:amarshankar.kar@impactboard.com
+ATTENDEE;CN=Ritesh Sharma;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:jamnaritesh@gmail.com
+STATUS:CONFIRMED
+SEQUENCE:0
+TRANSP:OPAQUE
+END:VEVENT
+END:VCALENDAR
